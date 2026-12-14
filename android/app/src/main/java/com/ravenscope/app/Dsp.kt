@@ -27,8 +27,18 @@ internal fun stdev(values: Collection<Double>, precomputedMean: Double? = null):
     return sqrt(sumSq / (n - 1))
 }
 
-/** Rolling Hampel filter rejecting beacon-jitter outliers. */
-class Hampel(window: Int = 7, private val k: Double = 3.0) {
+/**
+ * Rolling Hampel filter with an integer-RSSI quantization floor.
+ *
+ * Android WifiManager reports integer dBm values that may repeat across ticks;
+ * without a minimum MAD floor, median absolute deviation collapses to 0 and
+ * suppresses genuine 1-3 dBm motion steps.
+ */
+class Hampel(
+    window: Int = 7,
+    private val k: Double = 4.0,
+    private val madFloor: Double = 1.5
+) {
     private val windowSize = maxOf(3, window or 1)
     private val buf = ArrayDeque<Double>(windowSize)
 
@@ -38,7 +48,7 @@ class Hampel(window: Int = 7, private val k: Double = 3.0) {
         if (buf.size < 3) return x
         val med = median(buf)
         val deviations = buf.map { abs(it - med) }
-        val mad = median(deviations) * 1.4826 + 1e-9
+        val mad = maxOf(median(deviations) * 1.4826, madFloor)
         return if (abs(x - med) > k * mad) med else x
     }
 }
@@ -55,15 +65,15 @@ data class LinkStats(
     var reliable: Boolean = false
 )
 
-/** Per-AP RSSI motion energy processor matching ravenscope/dsp.py. */
+/** Per-AP RSSI motion energy processor tuned for Android integer RSSI streams. */
 class LinkProcessor(
     bssid: String,
     ssid: String = "",
-    private val baselineAlpha: Double = 0.02,
-    private val motionWindow: Int = 16,
+    private val baselineAlpha: Double = 0.025,
+    private val motionWindow: Int = 24,
     hampelWindow: Int = 7
 ) {
-    val stats = LinkStats(bssid = bssid, ssid = ssid)
+    val stats = LinkStats(bssid = bssid, ssid=ssid)
     private val hampel = Hampel(window = hampelWindow)
     private val detrended = ArrayDeque<Double>(motionWindow)
     private var noiseFloor = 0.0
@@ -82,7 +92,9 @@ class LinkProcessor(
             stats.baseline = clean
             initialized = true
         } else {
-            stats.baseline = (1.0 - baselineAlpha) * stats.baseline + baselineAlpha * clean
+            // Fast initial convergence during the first ~5 s so calibration locks cleanly
+            val alpha = if (stats.samples <= 12) 0.20 else baselineAlpha
+            stats.baseline = (1.0 - alpha) * stats.baseline + alpha * clean
         }
 
         val residual = clean - stats.baseline
@@ -104,7 +116,8 @@ class LinkProcessor(
             noiseFloor = if (noiseCal.isNotEmpty()) median(noiseCal) else rms
         }
 
-        val floor = maxOf(noiseFloor, 0.3)
+        // 0.55 dBm floor absorbs +/-1 dBm integer quantization toggling in an empty room
+        val floor = maxOf(noiseFloor, 0.55)
         val excess = maxOf(0.0, rms - floor)
         stats.energy = 1.0 - exp(-excess / (1.5 * floor))
         stats.coherence = min(1.0, excess / (3.0 * floor))
@@ -116,7 +129,7 @@ class LinkProcessor(
         if (noiseCal.isNotEmpty()) {
             val vals = noiseCal.sorted()
             val idx = min(vals.size - 1, (0.75 * vals.size).toInt())
-            noiseFloor = maxOf(vals[idx], 0.3)
+            noiseFloor = maxOf(vals[idx], 0.55)
         }
     }
 }

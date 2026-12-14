@@ -16,7 +16,8 @@ class SensingEngine(
     private val lock = Any()
     private val procs = LinkedHashMap<String, LinkProcessor>()
     private val order = ArrayList<String>()
-    private var room = RoomState()
+    private var stateCfg = StateConfig()
+    private var room = RoomState(stateCfg)
     private var anomaly = AnomalyZScore()
     private var tStart = System.currentTimeMillis() / 1000.0
     private var calibDone = false
@@ -47,7 +48,7 @@ class SensingEngine(
         put("links", JSONArray())
         put(
             "ruview_note",
-            "Android RSSI tier — presence, motion & coarse direction. " +
+            "Android RSSI tier — set phone down still for 30s calibration. " +
                 "Disable Wi-Fi scan throttling in Developer Options for faster multi-AP updates."
         )
         put("ruview_installed", false)
@@ -69,12 +70,23 @@ class SensingEngine(
         worker?.interrupt()
         worker?.join(1500L)
         worker = null
+        synchronized(lock) {
+            backend.close()
+        }
     }
 
     fun setBackend(newBackend: CaptureBackend) {
         synchronized(lock) {
+            backend.close()
             backend = newBackend
             resetLocked()
+        }
+    }
+
+    fun setStateConfig(cfg: StateConfig) {
+        synchronized(lock) {
+            stateCfg = cfg
+            room = RoomState(cfg)
         }
     }
 
@@ -87,7 +99,7 @@ class SensingEngine(
     private fun resetLocked() {
         procs.clear()
         order.clear()
-        room = RoomState()
+        room = RoomState(stateCfg)
         anomaly = AnomalyZScore()
         tStart = System.currentTimeMillis() / 1000.0
         calibDone = false
@@ -124,7 +136,6 @@ class SensingEngine(
             if (sample != null && sample.links.isNotEmpty()) {
                 processSample(curBackend, sample, calibrating)
             } else {
-                // Keep snapshot backend_desc & calibration countdown fresh even if no Wi-Fi links yet
                 val snap = synchronized(lock) {
                     val nowSec = System.currentTimeMillis() / 1000.0
                     val rem = maxOf(0.0, calibrateSeconds - (nowSec - tStart))
@@ -233,7 +244,7 @@ class SensingEngine(
                 put("links", linksArr)
                 put(
                     "ruview_note",
-                    "Android RSSI tier — presence, motion & coarse direction. " +
+                    "Android RSSI tier — set phone down still for 30s calibration. " +
                         "Disable Wi-Fi scan throttling in Developer Options for faster multi-AP updates."
                 )
                 put("ruview_installed", false)

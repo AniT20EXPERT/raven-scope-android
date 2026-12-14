@@ -26,8 +26,16 @@ class MainActivity : Activity() {
     private lateinit var server: LocalServer
     private lateinit var webView: WebView
     private lateinit var modeBtn: Button
+    private lateinit var sensBtn: Button
 
     private var simMode = false
+    private var sensIndex = 0
+
+    private val sensModes = listOf(
+        "Med" to StateConfig(stillEnter = 0.10, motionEnter = 0.28, activeEnter = 0.62),
+        "High" to StateConfig(stillEnter = 0.06, motionEnter = 0.18, activeEnter = 0.45),
+        "Low" to StateConfig(stillEnter = 0.16, motionEnter = 0.36, activeEnter = 0.72)
+    )
 
     companion object {
         private const val REQ_WIFI_PERMS = 1001
@@ -80,7 +88,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildTopBar(): LinearLayout {
-        val padH = dp(12)
+        val padH = dp(10)
         val padV = dp(8)
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -90,40 +98,50 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "RavenScope Mobile"
+            text = "RavenScope"
             setTextColor(Color.parseColor("#E6F1FF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        val calBtn = makeBarButton("Recalibrate") {
+        val calBtn = makeBarButton("Calibrate") {
             engine.recalibrate()
-            Toast.makeText(this, "Recalibrating baseline (30s) — keep still", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Recalibrating baseline (30s) — keep phone still", Toast.LENGTH_SHORT).show()
         }
 
-        modeBtn = makeBarButton("Mode: Wi-Fi") {
+        sensBtn = makeBarButton("Sens: Med") {
+            sensIndex = (sensIndex + 1) % sensModes.size
+            val (label, cfg) = sensModes[sensIndex]
+            sensBtn.text = "Sens: $label"
+            engine.setStateConfig(cfg)
+            Toast.makeText(this, "Sensitivity set to $label", Toast.LENGTH_SHORT).show()
+        }
+
+        modeBtn = makeBarButton("Wi-Fi") {
             simMode = !simMode
             if (simMode) {
-                modeBtn.text = "Mode: Sim"
+                modeBtn.text = "Sim"
                 engine.setBackend(SimulateCapture())
                 Toast.makeText(this, "Switched to Physics Simulator", Toast.LENGTH_SHORT).show()
             } else {
-                modeBtn.text = "Mode: Wi-Fi"
+                modeBtn.text = "Wi-Fi"
                 engine.setBackend(AndroidWifiCapture(applicationContext))
                 requestWifiPermissionsIfNeeded()
                 Toast.makeText(this, "Switched to Live Wi-Fi RSSI", Toast.LENGTH_SHORT).show()
             }
         }
 
-        val spacer = android.view.View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(8), 1)
-        }
-
         bar.addView(title)
         bar.addView(calBtn)
-        bar.addView(spacer)
+        bar.addView(makeSpacer())
+        bar.addView(sensBtn)
+        bar.addView(makeSpacer())
         bar.addView(modeBtn)
         return bar
+    }
+
+    private fun makeSpacer(): android.view.View = android.view.View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(6), 1)
     }
 
     private fun makeBarButton(label: String, onClick: () -> Unit): Button =
@@ -133,9 +151,11 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#2FE3CF"))
             setBackgroundColor(Color.parseColor("#182238"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
             minHeight = 0
             minimumHeight = 0
+            minWidth = 0
+            minimumWidth = 0
             setOnClickListener { onClick() }
         }
 

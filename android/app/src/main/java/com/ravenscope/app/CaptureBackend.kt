@@ -13,4 +13,5 @@ interface CaptureBackend {
     val description: String
     val quantity: String
     fun read(): Sample?
+    fun close() {}
 }

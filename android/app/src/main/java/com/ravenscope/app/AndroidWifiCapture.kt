@@ -1,27 +1,74 @@
 package com.ravenscope.app
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
 
 /**
- * Android Wi-Fi RSSI capture via WifiManager.
+ * Android Wi-Fi RSSI capture via WifiManager + RSSI_CHANGED_ACTION listener.
  *
- * Reads the connected AP every tick (~2.5 Hz) via connectionInfo and merges
- * any visible neighboring BSSIDs from scanResults (refreshing startScan()
- * gently at most once every 15 s to respect Android scan throttling).
+ * Uses live RSSI_CHANGED broadcasts + connectionInfo for the connected AP and
+ * merges any visible neighboring BSSIDs from scanResults.
  */
 class AndroidWifiCapture(context: Context) : CaptureBackend {
     private val appContext = context.applicationContext
     private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private var lastScanTriggerMs = 0L
 
+    @Volatile
+    private var broadcastRssi: Int? = null
+
+    @Volatile
+    private var broadcastRssiMs: Long = 0L
+
+    private var registered = false
+
+    private val rssiReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action == WifiManager.RSSI_CHANGED_ACTION) {
+                val rssi = intent.getIntExtra(WifiManager.EXTRA_NEW_RSSI, -127)
+                if (rssi in -126..-1) {
+                    broadcastRssi = rssi
+                    broadcastRssiMs = System.currentTimeMillis()
+                }
+            }
+        }
+    }
+
     override val name: String = "android"
     override var description: String = "Android WifiManager RSSI (dBm)"
         private set
     override val quantity: String = "rssi"
+
+    init {
+        try {
+            val filter = IntentFilter(WifiManager.RSSI_CHANGED_ACTION)
+            if (Build.VERSION.SDK_INT >= 33) {
+                appContext.registerReceiver(rssiReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                appContext.registerReceiver(rssiReceiver, filter)
+            }
+            registered = true
+        } catch (_: Exception) {
+            registered = false
+        }
+    }
+
+    override fun close() {
+        if (registered) {
+            try {
+                appContext.unregisterReceiver(rssiReceiver)
+            } catch (_: Exception) {
+            }
+            registered = false
+        }
+    }
 
     private fun hasWifiPermissions(): Boolean {
         val fine = appContext.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -51,20 +98,24 @@ class AndroidWifiCapture(context: Context) : CaptureBackend {
         val nowMs = System.currentTimeMillis()
         val sample = Sample(ts = nowMs / 1000.0, unit = "dBm")
 
-        // 1) Connected AP (fast, updates live without triggering a full scan)
+        // 1) Connected AP: prefer fresh RSSI_CHANGED broadcast if recent (< 4 s), else connectionInfo
         try {
             val info = wm.connectionInfo
-            if (info != null && info.rssi in -126..-1) {
-                val rawBssid = info.bssid?.trim().orEmpty()
+            val connRssi = if (info != null && info.rssi in -126..-1) info.rssi else null
+            val bRssi = if (nowMs - broadcastRssiMs < 4_000L) broadcastRssi else null
+            val activeRssi = bRssi ?: connRssi
+
+            if (activeRssi != null) {
+                val rawBssid = info?.bssid?.trim().orEmpty()
                 val bssid = if (rawBssid.isNotEmpty() && rawBssid != "02:00:00:00:00:00") {
                     rawBssid
                 } else {
                     "connected"
                 }
-                val rawSsid = info.ssid?.trim()?.removeSurrounding("\"").orEmpty()
+                val rawSsid = info?.ssid?.trim()?.removeSurrounding("\"").orEmpty()
                 val ssid = if (rawSsid == "<unknown ssid>") "" else rawSsid
                 sample.primary = bssid
-                sample.links[bssid] = info.rssi.toDouble()
+                sample.links[bssid] = activeRssi.toDouble()
                 if (ssid.isNotEmpty()) sample.ssids[bssid] = ssid
             }
         } catch (_: SecurityException) {
@@ -84,8 +135,7 @@ class AndroidWifiCapture(context: Context) : CaptureBackend {
                 if (results != null) {
                     for (res in results) {
                         val bssid = res.BSSID?.trim().orEmpty()
-                        if (bssid.isEmpty()) continue
-                        if (res.level !in -126..-1) continue
+                        if (bssid.isEmpty() || res.level !in -126..-1) continue
                         val ssid = if (Build.VERSION.SDK_INT >= 33) {
                             res.wifiSsid?.toString()?.removeSurrounding("\"").orEmpty()
                         } else {
